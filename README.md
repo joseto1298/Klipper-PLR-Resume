@@ -22,13 +22,15 @@ Klipper-PLR-Resume/
 │   ├── _PLR_HOME_SURE           (homing seguro)
 │   ├── _PLR_AUTO_PRINT_RECOVERY (arranca recovery)
 │   ├── _PLR_AFTER_RECOVERY_ACTIONS (purge+clean)
-│   └── PLR_TICKER               (timer cada 15s)
+│   └── PLR_TICKER               (timer cada 30s)
 │
 ├── plr_resume.py          ← Script Python (procesa G-code)
 ├── shell_command.cfg      ← Puente Klipper -> Linux
 ├── requirements.txt       ← Dependencia: requests
 └── .gitignore
 ```
+
+> **Sincronización:** este `klipper_macros.cfg` es la copia exacta de `Macros/power_loss_recovery.cfg` de la Pi (actualizado el 2026-12-07). Si cambias uno, cambia el otro.
 
 ---
 
@@ -55,8 +57,8 @@ Klipper-PLR-Resume/
         │                                    │
         ▼                                    ▼
  ┌─────────────┐                       ┌───────────┐
- │ PLR_TICKER  │   cada 15s           │PLR_TICKER │
- │ cada 15s    │ ──────────────────►  │ DURATION=0│
+ │ PLR_TICKER  │   cada 30s           │PLR_TICKER │
+ │ cada 30s    │ ──────────────────►  │ DURATION=0│
  │ guarda:     │   guarda:            │  (detiene)│
  │ plr_data =  │   plr_data =        └───────────┘
  │ "pos,z,z"   │   "nueva_pos,z,z"
@@ -68,7 +70,7 @@ Klipper-PLR-Resume/
 ```
         IMPRESIÓN EN CURSO
                │
-    PLR_TICKER cada 15s
+    PLR_TICKER cada 30s
     guarda en variables.cfg:
     plr_data = "123456,0.15,5.2"
                │
@@ -271,7 +273,6 @@ Klipper-PLR-Resume/
 │ _PLR_AFTER_RECOVERY_ACTIONS            │
 │   ├── PURGE_NOZZLE                     │  ← purga boquilla
 │   ├── CLEAN_NOZZLE                     │  ← limpia
-│   ├── _ENABLE_AI_MONITOR               │  ← reactiva IA
 │   └── _PLR_PRINT_START                 │  ← reinicia tracking
 ├─────────────────────────────────────────┤
 │ ; MOVIMIENTO AL PUNTO DE FALLO          │
@@ -377,7 +378,7 @@ Paso 2:  Si no encontró, sigue ← [0..57920]
 Normal          Fallo       Recuperación
   │               │               │
   │  PLR_TICKER   │               │
-  │  cada 15s     │               │
+  │  cada 30s     │               │
   │  ↓            │               │
   │  variables.cfg│               │
   │  guardando    │               │
