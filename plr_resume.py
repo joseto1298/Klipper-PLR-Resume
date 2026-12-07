@@ -178,6 +178,7 @@ def generar_archivo_recuperacion(original_fullpath, filename, byte_pos, z_pos, e
         if estado['total_layer']: out.write(f"{estado['total_layer']}\n")
         if estado['curr_layer']: out.write(f"{estado['curr_layer']}\n")
         if estado['pa']: out.write(f"{estado['pa']}\n")
+        if estado.get('velocidad'): out.write(f"{estado['velocidad']}\n")
         if estado['obj_activo']: out.write(f"{estado['obj_activo']}\n")
         out.write(f"SET_GCODE_OFFSET Z={z_offset}\n")
 
@@ -279,6 +280,7 @@ def main():
         'fan': buscar_ultimo_estado(fullpath, byte_pos, r'(M10[67][^;\n\r]*)', "M107"),
         'filament': buscar_ultimo_estado(fullpath, byte_pos, r'ASSERT_ACTIVE_FILAMENT\s+ID=\d+'),
         'pa': buscar_ultimo_estado(fullpath, byte_pos, r'SET_PRESSURE_ADVANCE\s+[^;\n\r]*'),
+        'velocidad': buscar_ultimo_estado(fullpath, byte_pos, r'SET_VELOCITY_LIMIT\s+[^;\n\r]*'),
         'obj_activo': buscar_ultimo_estado(fullpath, byte_pos, r'EXCLUDE_OBJECT_START NAME=([^;\n\r]*)'),
         'tool': buscar_ultimo_estado(fullpath, byte_pos, r'^T\d+'),
         'e_mode': buscar_ultimo_estado(fullpath, byte_pos, r'(M8[23])', "M83"),
