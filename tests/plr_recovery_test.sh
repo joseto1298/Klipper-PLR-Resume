@@ -65,6 +65,7 @@ G28
 G90
 M104 S200
 M109 S200
+SET_VELOCITY_LIMIT ACCEL=1234 ACCEL_TO_DECEL=617 MINIMUM_CRUISE_RATIO=0.5 ; adjust test
 SET_PRINT_STATS_INFO CURRENT_LAYER=1
 ;LAYER_CHANGE
 G1 Z0.8 F600
@@ -125,6 +126,11 @@ if [ -n "$RECFILE" ] && [ "${RECFILE#plr_test_recovery_}" != "$RECFILE" ]; then
   ls -lt "$GCODES"/plr_test_recovery_*.gcode 2>/dev/null | head -n1
 else
   bad "no se genero/inicio el archivo de recuperacion"; exit 1
+fi
+if grep -q 'SET_VELOCITY_LIMIT ACCEL=1234 ACCEL_TO_DECEL=617' "$GCODES/$RECFILE"; then
+  ok "aceleraciones restauradas (SET_VELOCITY_LIMIT)"
+else
+  bad "el recovery no restaura SET_VELOCITY_LIMIT"
 fi
 grep -a "Recuperando:" "$LOG" | tail -n1
 

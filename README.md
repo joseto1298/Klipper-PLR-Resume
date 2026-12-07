@@ -199,6 +199,7 @@ Klipper-PLR-Resume/
     ║  total_layer← TOTAL_LAYER=50  ║
     ║  curr_layer ← CURRENT_LAYER=23║
     ║  pa         ← PA ADVANCE=0.04 ║
+    ║  aceler.    ← VELOCITY_LIMIT  ║
     ║  tool       ← T0              ║
     ║  filament   ← FILAMENT ID=0   ║
     ║  e_mode     ← M83             ║
@@ -252,6 +253,7 @@ Klipper-PLR-Resume/
 │ SET_PRINT_STATS_INFO TOTAL_LAYER=50    │  ← restaura total capas
 │ SET_PRINT_STATS_INFO CURRENT_LAYER=23  │  ← restaura capa actual
 │ SET_PRESSURE_ADVANCE ADVANCE=0.04      │  ← restaura PA
+│ SET_VELOCITY_LIMIT ACCEL=2500 …        │  ← restaura aceleraciones
 │ EXCLUDE_OBJECT_START NAME=cubo         │  ← restaura objeto activo
 │ SET_GCODE_OFFSET Z=0.15                │  ← restaura baby stepping
 │                                         │
