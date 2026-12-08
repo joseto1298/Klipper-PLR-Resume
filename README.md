@@ -349,6 +349,14 @@ Paso 2:  Si no encontró, sigue ← [0..57920]
          └──────────────────────────────┘
 ```
 
+Las temperaturas siguen esa misma búsqueda, pero con un respaldo: si el
+laminador delega el calor en el macro de inicio (Orca solo escribe `M140 S75` y
+pasa `NOZZLETEMPERATURE=220` a `START_PRINT`), no hay ningún `M104`/`M109` que
+encontrar. En ese caso `resolver_temperaturas()` lee `NOZZLETEMPERATURE=` y
+`BEDTEMPERATURE=` de la línea `START_PRINT`; 200/60 quedan solo como último
+recurso, con un aviso en el log. Así una recuperación nunca baja la temperatura
+de 220 a 200 por no haber `M104` en el archivo.
+
 ### 7. Variables Persistentes
 
 ```
@@ -464,6 +472,15 @@ cd ~/Klipper-PLR-Resume
 ```
 
 Requiere la impresora encendida, la cama vacía, la zona de purga (X250) despejada y `sudo` sin contraseña para `systemctl`. Tarda 4–6 minutos y termina con `N OK, 0 FAIL`. Al salir borra el G-code de prueba.
+
+`tests/plr_temp_test.py` comprueba sin impresora de dónde salen las
+temperaturas del recovery (último `M104`/`M109`, respaldo `START_PRINT`, último
+recurso 200/60):
+
+```bash
+cd ~/Klipper-PLR-Resume
+python3 tests/plr_temp_test.py
+```
 
 ## En caso de fallo de energía
 

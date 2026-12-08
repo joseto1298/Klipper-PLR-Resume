@@ -132,6 +132,11 @@ if grep -q 'SET_VELOCITY_LIMIT ACCEL=1234 ACCEL_TO_DECEL=617' "$GCODES/$RECFILE"
 else
   bad "el recovery no restaura SET_VELOCITY_LIMIT"
 fi
+if grep -q 'M104 S200' "$GCODES/$RECFILE" && grep -q 'M140 S' "$GCODES/$RECFILE"; then
+  ok "temperaturas restauradas del G-code"
+else
+  bad "el recovery no restaura las temperaturas del G-code"
+fi
 grep -a "Recuperando:" "$LOG" | tail -n1
 
 echo "== 7. Verificar ticker tras recuperar =="

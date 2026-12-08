@@ -120,6 +120,46 @@ def buscar_ultimo_estado(fullpath, start_byte, regex, default=""):
         logger.error("Error buscando último estado con regex '%s': %s", regex, e)
     return default
 
+def resolver_temperaturas(fullpath, byte_pos):
+    """Temperaturas a restaurar: el ultimo M104/M109 (y M140/M190) del G-code.
+
+    Si el laminador delega el calor en START_PRINT (Orca solo emite M140 S75 y
+    pasa NOZZLETEMPERATURE=220 al macro), no hay M104/M109 que leer. En ese caso
+    se usan las temperaturas de esa linea; 200/60 quedan solo como ultimo
+    recurso, nunca como sustituto de lo que dice el G-code.
+    """
+    def ultimo(regex):
+        valor = buscar_ultimo_estado(fullpath, byte_pos, regex)
+        if not valor:
+            return None
+        numeros = re.findall(r'(\d+\.?\d*)', valor)
+        return numeros[-1] if numeros else None
+
+    extru = ultimo(r'M10[49].*?S([1-9]\d*(?:\.\d+)?)')
+    cama = ultimo(r'M1[49]0.*?S([1-9]\d*(?:\.\d+)?)')
+
+    if not extru or not cama:
+        linea_start = buscar_desde_principio(
+            fullpath, r'^START_PRINT\s+.*', max_bytes=max(byte_pos, 1))
+        if linea_start:
+            if not extru:
+                t_match = re.search(r'NOZZLETEMPERATURE=(\d+)', linea_start)
+                if t_match: extru = t_match.group(1)
+            if not cama:
+                b_match = re.search(r'BEDTEMPERATURE=(\d+)', linea_start)
+                if b_match: cama = b_match.group(1)
+
+    if not extru:
+        logger.warning("Sin temperatura de extrusor en el G-code; uso 200 C")
+        extru = "200"
+    if not cama:
+        logger.warning("Sin temperatura de cama en el G-code; uso 60 C")
+        cama = "60"
+
+    logger.info("Temperaturas del G-code: extrusor=%s C, cama=%s C", extru, cama)
+    return extru, cama
+
+
 def buscar_z_maxima_hasta_corte(fullpath, byte_pos):
     z_max_encontrada = 0.0
     try:
@@ -275,8 +315,6 @@ def main():
     estado = {
         'total_layer': buscar_desde_principio(fullpath, r'SET_PRINT_STATS_INFO TOTAL_LAYER=\d+', 2000),
         'curr_layer': buscar_ultimo_estado(fullpath, byte_pos, r'SET_PRINT_STATS_INFO CURRENT_LAYER=\d+'),
-        'temp_cama': buscar_ultimo_estado(fullpath, byte_pos, r'M1[49]0.*?S([1-9]\d*(?:\.\d+)?)', "60"),
-        'temp_extru': buscar_ultimo_estado(fullpath, byte_pos, r'M10[49].*?S([1-9]\d*(?:\.\d+)?)', "200"),
         'fan': buscar_ultimo_estado(fullpath, byte_pos, r'(M10[67][^;\n\r]*)', "M107"),
         'filament': buscar_ultimo_estado(fullpath, byte_pos, r'ASSERT_ACTIVE_FILAMENT\s+ID=\d+'),
         'pa': buscar_ultimo_estado(fullpath, byte_pos, r'SET_PRESSURE_ADVANCE\s+[^;\n\r]*'),
@@ -288,11 +326,7 @@ def main():
         'm220': buscar_ultimo_estado(fullpath, byte_pos, r'M220\s+S(\d+)', "100"),
     }
 
-    # Limpieza de temperaturas
-    for k in ['temp_extru', 'temp_cama']:
-        if estado.get(k):
-            match = re.findall(r'(\d+\.?\d*)', str(estado[k]))
-            estado[k] = match[-1] if match else None
+    estado['temp_extru'], estado['temp_cama'] = resolver_temperaturas(fullpath, byte_pos)
 
     if estado.get('feedrate'):
         f_match = re.findall(r'F(\d+\.?\d*)', str(estado['feedrate']))
@@ -304,18 +338,9 @@ def main():
 
     linea_start = buscar_desde_principio(fullpath, r'START_PRINT\s+.*', max_bytes=200000)
 
-    if linea_start:
-        if not estado["total_layer"]:
-            l_match = re.search(r'LAYERCOUNT=(\d+)', linea_start)
-            estado["total_layer"] = f"SET_PRINT_STATS_INFO TOTAL_LAYER={l_match.group(1)}"
-
-        if not estado["temp_cama"]:
-            b_match = re.search(r'BEDTEMPERATURE=(\d+)', linea_start)
-            estado["temp_cama"] = b_match.group(1) if b_match else "60"
-
-        if not estado["temp_extru"]:
-            t_match = re.search(r'NOZZLETEMPERATURE=(\d+)', linea_start)
-            estado["temp_extru"] = t_match.group(1) if t_match else "200"
+    if linea_start and not estado["total_layer"]:
+        l_match = re.search(r'LAYERCOUNT=(\d+)', linea_start)
+        estado["total_layer"] = f"SET_PRINT_STATS_INFO TOTAL_LAYER={l_match.group(1)}"
 
     rec_file = generar_archivo_recuperacion(fullpath, filename, byte_pos, z_pos, estado, metadatos, z_offset)
 
