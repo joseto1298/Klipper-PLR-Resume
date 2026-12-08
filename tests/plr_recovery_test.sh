@@ -77,9 +77,12 @@ G4 P8000
 G1 X100 Y130 F600
 G4 P8000
 G1 X100 Y100 F600
-G4 P30000
-_PLR_STOP
 GCODE
+# Muchos G4 cortos en vez de uno largo: un G4 bloquea la cola de Klipper y
+# retrasa el guardado del ticker hasta que termina; con 1 s el ticker guarda a
+# tiempo y la prueba puede verlo antes del _PLR_STOP.
+for _ in $(seq 1 80); do echo "G4 P1000" >> "$GCODES/$TEST"; done
+echo "_PLR_STOP" >> "$GCODES/$TEST"
 ok "G-code de prueba creado"
 
 echo "== 2. Iniciar impresion =="
