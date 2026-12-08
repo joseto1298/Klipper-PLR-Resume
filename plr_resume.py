@@ -1,7 +1,6 @@
 import sys
 import os
 import re
-import glob
 import logging
 import requests
 from datetime import datetime
@@ -9,6 +8,9 @@ from datetime import datetime
 # --- CONFIGURACIÓN ---
 PRINTER_DATA_DIR = os.environ.get("PLR_PRINTER_DATA_DIR", "/home/pi/printer_data/gcodes")
 MOONRAKER_URL = os.environ.get("PLR_MOONRAKER_URL", "http://127.0.0.1:7125/printer/gcode/script")
+
+NOZZLE_TEMP_RE = r'M10[49].*?S([1-9]\d*(?:\.\d+)?)'
+BED_TEMP_RE = r'M1[49]0.*?S([1-9]\d*(?:\.\d+)?)'
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [PLR] %(levelname)s: %(message)s")
 logger = logging.getLogger("plr_resume")
@@ -34,7 +36,7 @@ def obtener_proximo_movimiento(fullpath, byte_pos):
     try:
         with open(fullpath, 'rb') as f:
             f.seek(byte_pos)
-            future_data = f.read(32768).decode('utf-8', errors='ignore')
+            future_data = f.read(1048576).decode('utf-8', errors='ignore')
             next_move = re.search(
                 r'^G[01]\b.*(?:X[-+]?\d*\.?\d+|Y[-+]?\d*\.?\d+)',
                 future_data,
@@ -52,7 +54,7 @@ def obtener_proximo_movimiento(fullpath, byte_pos):
         logger.error("Error obteniendo próximo movimiento: %s", e)
     return ""
 
-def extraer_todos_los_bloques(fullpath, start_pattern, end_pattern, max_bytes=400000):
+def extraer_todos_los_bloques(fullpath, start_pattern, end_pattern, max_bytes=20000000):
     bloques = []
     try:
         with open(fullpath, 'rb') as f:
@@ -66,7 +68,7 @@ def extraer_todos_los_bloques(fullpath, start_pattern, end_pattern, max_bytes=40
         logger.error("Error extrayendo bloques (%s -> %s): %s", start_pattern, end_pattern, e)
         return ""
 
-def extraer_lineas_grep(fullpath, pattern, max_bytes=300000):
+def extraer_lineas_grep(fullpath, pattern, max_bytes=20000000):
     try:
         with open(fullpath, 'rb') as f:
             content = f.read(max_bytes).decode('utf-8', errors='ignore')
@@ -103,51 +105,103 @@ def buscar_desde_elfinal(fullpath, regex, max_bytes=1000000, default="250"):
         logger.error("Error buscando desde el final con regex '%s': %s", regex, e)
     return default
 
-def buscar_ultimo_estado(fullpath, start_byte, regex, default=""):
-    regex_compiled = re.compile(regex, re.MULTILINE)
+def buscar_ultimo_estado_rango(fullpath, desde, hasta, regex, default=""):
+    """Ultima coincidencia de `regex` que empieza en [desde, hasta).
+
+    Lee hacia atras en bloques de 64 KB con 4 KB de solape, de modo que una
+    linea que cae justo en el limite de un bloque tambien se encuentra.
+    """
+    regex_compiled = re.compile(
+        regex.encode('utf-8') if isinstance(regex, str) else regex,
+        re.MULTILINE,
+    )
     chunk_size = 65536
-    current_pos = start_byte
+    overlap = 4096
+    desde = max(0, int(desde))
+    hasta = max(0, int(hasta))
+    current_end = hasta
     try:
         with open(fullpath, 'rb') as f:
-            while current_pos > 0:
-                read_size = min(current_pos, chunk_size)
-                current_pos -= read_size
-                f.seek(current_pos)
-                chunk = f.read(read_size).decode('utf-8', errors='ignore')
-                matches = list(regex_compiled.finditer(chunk))
-                if matches: return matches[-1].group(0).strip()
+            while current_end > desde:
+                chunk_start = max(desde, current_end - chunk_size)
+                f.seek(chunk_start)
+                data = f.read(current_end - chunk_start + overlap)
+                matches = [
+                    m for m in regex_compiled.finditer(data)
+                    if desde <= chunk_start + m.start() < hasta
+                ]
+                if matches:
+                    return matches[-1].group(0).decode(
+                        'utf-8', errors='ignore').strip()
+                current_end = chunk_start
     except Exception as e:
-        logger.error("Error buscando último estado con regex '%s': %s", regex, e)
+        logger.error("Error buscando ultimo estado con regex '%s': %s", regex, e)
     return default
 
-def resolver_temperaturas(fullpath, byte_pos):
-    """Temperaturas a restaurar: el ultimo M104/M109 (y M140/M190) del G-code.
+def buscar_ultimo_estado(fullpath, start_byte, regex, default=""):
+    return buscar_ultimo_estado_rango(fullpath, 0, start_byte, regex, default)
 
-    Si el laminador delega el calor en START_PRINT (Orca solo emite M140 S75 y
-    pasa NOZZLETEMPERATURE=220 al macro), no hay M104/M109 que leer. En ese caso
-    se usan las temperaturas de esa linea; 200/60 quedan solo como ultimo
-    recurso, nunca como sustituto de lo que dice el G-code.
+def buscar_start_print(fullpath, hasta, max_bytes=10000000):
+    """Devuelve (linea, offset_inicio, offset_fin) del primer START_PRINT.
+
+    Se busca sobre bytes para que los offsets se puedan usar directamente al
+    buscar estados en un rango del archivo.
     """
-    def ultimo(regex):
-        valor = buscar_ultimo_estado(fullpath, byte_pos, regex)
-        if not valor:
+    limite = max(0, min(int(hasta), max_bytes))
+    try:
+        with open(fullpath, 'rb') as f:
+            data = f.read(limite)
+        match = re.search(rb'^START_PRINT\s+[^\r\n]*', data, re.MULTILINE)
+        if not match:
             return None
-        numeros = re.findall(r'(\d+\.?\d*)', valor)
+        linea = match.group(0).decode('utf-8', errors='ignore').strip()
+        return linea, match.start(), match.end()
+    except Exception as e:
+        logger.error("Error buscando START_PRINT: %s", e)
+        return None
+
+def resolver_temperaturas(fullpath, byte_pos):
+    """Temperaturas a restaurar.
+
+    Prioridad:
+      1. Ultimo M104/M109 (y M140/M190) posterior a START_PRINT.
+      2. Parametros NOZZLETEMPERATURE/BEDTEMPERATURE de START_PRINT.
+      3. Ultimo M104/M109 (y M140/M190) de todo el prefijo: archivos sin
+         START_PRINT o con la linea incompleta.
+      4. 200/60, solo si no hay ninguna pista, con aviso en el log.
+
+    Asi un precalentamiento (M104 S150) anterior a START_PRINT no sustituye a
+    la temperatura real de impresion.
+    """
+    def ultimo_numero(texto):
+        if not texto:
+            return None
+        numeros = re.findall(r'(\d+\.?\d*)', texto)
         return numeros[-1] if numeros else None
 
-    extru = ultimo(r'M10[49].*?S([1-9]\d*(?:\.\d+)?)')
-    cama = ultimo(r'M1[49]0.*?S([1-9]\d*(?:\.\d+)?)')
+    extru = cama = None
+    start = buscar_start_print(fullpath, byte_pos)
+    if start:
+        linea, _inicio, fin = start
+        extru = ultimo_numero(
+            buscar_ultimo_estado_rango(fullpath, fin, byte_pos, NOZZLE_TEMP_RE))
+        cama = ultimo_numero(
+            buscar_ultimo_estado_rango(fullpath, fin, byte_pos, BED_TEMP_RE))
+        if not extru:
+            t_match = re.search(r'NOZZLETEMPERATURE=(\d+)', linea)
+            if t_match:
+                extru = t_match.group(1)
+        if not cama:
+            b_match = re.search(r'BEDTEMPERATURE=(\d+)', linea)
+            if b_match:
+                cama = b_match.group(1)
 
-    if not extru or not cama:
-        linea_start = buscar_desde_principio(
-            fullpath, r'^START_PRINT\s+.*', max_bytes=max(byte_pos, 1))
-        if linea_start:
-            if not extru:
-                t_match = re.search(r'NOZZLETEMPERATURE=(\d+)', linea_start)
-                if t_match: extru = t_match.group(1)
-            if not cama:
-                b_match = re.search(r'BEDTEMPERATURE=(\d+)', linea_start)
-                if b_match: cama = b_match.group(1)
+    if not extru:
+        extru = ultimo_numero(
+            buscar_ultimo_estado_rango(fullpath, 0, byte_pos, NOZZLE_TEMP_RE))
+    if not cama:
+        cama = ultimo_numero(
+            buscar_ultimo_estado_rango(fullpath, 0, byte_pos, BED_TEMP_RE))
 
     if not extru:
         logger.warning("Sin temperatura de extrusor en el G-code; uso 200 C")
@@ -172,43 +226,70 @@ def buscar_z_maxima_hasta_corte(fullpath, byte_pos):
         logger.error("Error buscando Z máxima hasta corte: %s", e)
     return z_max_encontrada
 
+def leer_altura_maquina(fullpath):
+    """Altura util declarada por el laminador, validada.
+
+    Un `printable_height = 0` en el bloque de ajustes (Orca lo emite para
+    perfiles modificados) no puede convertirse en un `G1 Z-2`.
+    """
+    linea = buscar_desde_elfinal(
+        fullpath, r';\s*printable_height\s*=\s*[0-9.]+', default="")
+    match = re.search(r'=\s*([0-9.]+)', linea)
+    try:
+        valor = float(match.group(1)) if match else 260.0
+    except (TypeError, ValueError, AttributeError):
+        valor = 260.0
+    if not 50.0 <= valor <= 1000.0:
+        logger.warning(
+            "Altura de maquina no valida (%s); uso 260 mm", linea or "sin dato")
+        valor = 260.0
+    return valor
+
+def calcular_z_segura(z_max_objeto, z_pos, z_max_maquina):
+    """Z de elevacion segura antes de hacer homing X/Y.
+
+    Sube 2 mm sobre lo impreso, pero nunca baja de la Z guardada ni supera el
+    tope fisico de la maquina (con 0,5 mm de margen).
+    """
+    objetivo = max(z_max_objeto + 2.0, z_pos + 2.0, 5.0)
+    tope = max(z_pos, z_max_maquina - 0.5)
+    return min(objetivo, tope)
+
 def generar_archivo_recuperacion(original_fullpath, filename, byte_pos, z_pos, estado, metadatos, z_offset):
     name_part, ext = os.path.splitext(filename)
     sello = datetime.now().strftime("%Y%m%d-%H%M%S")
     recovery_filename = f"{name_part}_recovery_{sello}{ext}"
     recovery_fullpath = os.path.join(PRINTER_DATA_DIR, recovery_filename)
 
-    for viejo in glob.glob(os.path.join(PRINTER_DATA_DIR, f"{name_part}_recovery_*{ext}")):
-        if os.path.basename(viejo) != recovery_filename:
+    # Borrado de rescates anteriores sin glob: un nombre con [ * ? en el
+    # archivo original no debe coincidir con otros.
+    recovery_dir = os.path.dirname(recovery_fullpath) or "."
+    recovery_base = os.path.basename(recovery_filename)
+    prefijo = os.path.basename(name_part) + "_recovery_"
+    try:
+        for entrada in os.listdir(recovery_dir):
+            if (entrada == recovery_base or not entrada.startswith(prefijo)
+                    or not entrada.endswith(ext)):
+                continue
             try:
-                os.remove(viejo)
+                os.remove(os.path.join(recovery_dir, entrada))
             except OSError:
                 pass
+    except OSError:
+        pass
 
     byte_limpio = alinear_byte_a_inicio_linea(original_fullpath, byte_pos)
 
-    # Obtener altura de máquina
-    linea_altura = buscar_desde_elfinal(original_fullpath, r';\s*printable_height\s*=\s*([0-9.]+)', default="260")
-
-    # Margen de altura entre la boquilla y el eje X (Para impresión por objetos)
-    extruder_clearance_raw = buscar_desde_elfinal(original_fullpath, r';\s*extruder_clearance_height_to_rod\s*=\s*(\d+)', default="40")
-    ec_match = re.search(r'(\d+)', extruder_clearance_raw)
-    try:
-        extruder_clearance = float(ec_match.group(1)) if ec_match else 40.0
-    except (ValueError, AttributeError):
-        extruder_clearance = 40.0
-
-    alturas = re.findall(r'(\d+\.?\d*)', linea_altura)
-    z_max_maquina = float(alturas[-1]) if alturas else 260.0
+    z_max_maquina = leer_altura_maquina(original_fullpath)
 
     # Determinar Z_UP real (Techo de todos los objetos impresos)
     z_max_objeto = buscar_z_maxima_hasta_corte(original_fullpath, byte_limpio)
-    # Subir 2 mm sobre lo ya impreso, con un minimo de 5 mm y sin pasar de la altura util
-    z_segura = min(max(z_max_objeto + 2.0, 5.0), z_max_maquina - 2.0)
+    z_segura = calcular_z_segura(z_max_objeto, z_pos, z_max_maquina)
 
     target_xy = obtener_proximo_movimiento(original_fullpath, byte_limpio)
 
-    with open(recovery_fullpath, 'w', encoding='utf-8') as out:
+    with open(recovery_fullpath, 'w', encoding='utf-8',
+              errors='surrogateescape', newline='\n') as out:
         out.write("; ########## METADATA RECOVERY ##########\n")
         out.write(metadatos['headers'] + metadatos['thumbnails'] + metadatos['exclude_objects'])
 
@@ -219,7 +300,11 @@ def generar_archivo_recuperacion(original_fullpath, filename, byte_pos, z_pos, e
         if estado['curr_layer']: out.write(f"{estado['curr_layer']}\n")
         if estado['pa']: out.write(f"{estado['pa']}\n")
         if estado.get('velocidad'): out.write(f"{estado['velocidad']}\n")
-        if estado['obj_activo']: out.write(f"{estado['obj_activo']}\n")
+        if estado['obj_activo'] and metadatos['exclude_objects']:
+            out.write(f"{estado['obj_activo']}\n")
+        elif estado['obj_activo']:
+            logger.warning(
+                "EXCLUDE_OBJECT_START sin definiciones; no se restaura el objeto")
         out.write(f"SET_GCODE_OFFSET Z={z_offset}\n")
 
         out.write(f"_PLR_HOME_SURE Z_UP={z_segura} Z_POS={z_pos} \n")
@@ -258,9 +343,9 @@ def generar_archivo_recuperacion(original_fullpath, filename, byte_pos, z_pos, e
             out.write(f"G1 F{estado['feedrate']} ; Restaurar feedrate base\n")
 
         out.write("\n; ########## CONTINUACIÓN ORIGINAL ##########\n")
-        with open(original_fullpath, 'r', encoding='utf-8') as original:
+        with open(original_fullpath, 'rb') as original:
             original.seek(byte_limpio)
-            out.write(original.read())
+            out.write(original.read().decode('utf-8', errors='surrogateescape'))
 
     return recovery_filename
 
@@ -335,14 +420,25 @@ def main():
     if estado.get('m220'):
         m_match = re.findall(r'S(\d+)', str(estado['m220']))
         estado['m220'] = m_match[-1] if m_match else "100"
+        try:
+            if float(estado['m220']) <= 0:
+                estado['m220'] = "100"
+        except ValueError:
+            estado['m220'] = "100"
 
-    linea_start = buscar_desde_principio(fullpath, r'START_PRINT\s+.*', max_bytes=200000)
+    start_print = buscar_start_print(fullpath, byte_pos)
 
-    if linea_start and not estado["total_layer"]:
-        l_match = re.search(r'LAYERCOUNT=(\d+)', linea_start)
-        estado["total_layer"] = f"SET_PRINT_STATS_INFO TOTAL_LAYER={l_match.group(1)}"
+    if start_print and not estado["total_layer"]:
+        l_match = re.search(r'LAYERCOUNT=(\d+)', start_print[0])
+        if l_match:
+            estado["total_layer"] = f"SET_PRINT_STATS_INFO TOTAL_LAYER={l_match.group(1)}"
 
-    rec_file = generar_archivo_recuperacion(fullpath, filename, byte_pos, z_pos, estado, metadatos, z_offset)
+    try:
+        rec_file = generar_archivo_recuperacion(
+            fullpath, filename, byte_pos, z_pos, estado, metadatos, z_offset)
+    except Exception:
+        logger.exception("Error generando el archivo de recuperacion")
+        sys.exit(1)
 
     try:
         respuesta = requests.post(

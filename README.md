@@ -162,6 +162,10 @@ Klipper-PLR-Resume/
                    │
 ```
 
+> **`plr_file` durante el preámbulo del rescate**
+>
+> `_PLR_AUTO_PRINT_RECOVERY` no cambia `plr_file` al arrancar el archivo de rescate. Hasta que `_PLR_PRINT_START` se ejecuta al final del preámbulo (homing, calentamiento y purga), `plr_file` sigue apuntando al original con su byte válido. Si la luz falla en ese preámbulo, se regenera el rescate desde el original en vez de reanudar el archivo de rescate en un byte que no le corresponde.
+
 ### 4. Interior de plr_resume.py
 
 ```
@@ -211,15 +215,17 @@ Klipper-PLR-Resume/
     ║  4. CALCULAR Z SEGURA         ║
     ║                               ║
     ║  z_max_objeto = 5.2           ║
-    ║  z_max_maquina = 260          ║
-    ║  extruder_clearance = 40      ║
+    ║  z_pos = 5.0                  ║
+    ║  altura_maquina = 250         ║
     ║                               ║
-    ║  z_segura = min(5.2+2, 260-2) ║
-    ║          = min(7.2, 258)      ║
-    ║          = 7.2                ║
+    ║  objetivo = max(5.2+2,        ║
+    ║               5.0+2, 5) = 7.2 ║
+    ║  tope = max(5.0, 249.5)       ║
+    ║  z_segura = min(7.2, 249.5)   ║
+    ║           = 7.2               ║
     ║                               ║
-    ║  Si 40 > 7.2:                 ║
-    ║    z_segura = 40 + 2 = 42     ║
+    ║  Nunca baja de z_pos ni pasa  ║
+    ║  de la altura util           ║
     ╚═══════════════╤═══════════════╝
                     │
     ╔═══════════════╧═══════════════╗
@@ -334,7 +340,8 @@ Archivo G-code completo:
 
 Busca EN REVERSO desde el corte:
 
-Paso 1:  Lee chunk de 64KB ← [57920..123456]
+Paso 1:  Lee chunk de 64KB con 4KB de solape
+         ← [57920..123456]
          Busca "M1[49]0.*?S(\d+)"
          ¿Encontró? → SÍ → "M140 S60" → retorna "60"
 
@@ -349,13 +356,14 @@ Paso 2:  Si no encontró, sigue ← [0..57920]
          └──────────────────────────────┘
 ```
 
-Las temperaturas siguen esa misma búsqueda, pero con un respaldo: si el
-laminador delega el calor en el macro de inicio (Orca solo escribe `M140 S75` y
-pasa `NOZZLETEMPERATURE=220` a `START_PRINT`), no hay ningún `M104`/`M109` que
-encontrar. En ese caso `resolver_temperaturas()` lee `NOZZLETEMPERATURE=` y
-`BEDTEMPERATURE=` de la línea `START_PRINT`; 200/60 quedan solo como último
-recurso, con un aviso en el log. Así una recuperación nunca baja la temperatura
-de 220 a 200 por no haber `M104` en el archivo.
+Las temperaturas siguen esa misma búsqueda, pero con prioridad explícita:
+
+1. Último `M104`/`M109` (y `M140`/`M190`) **posterior** a `START_PRINT`.
+2. Si no hay, los parámetros `NOZZLETEMPERATURE=` y `BEDTEMPERATURE=` de `START_PRINT` (Orca solo escribe `M140 S75` y delega el calor en el macro).
+3. Si el archivo no tiene `START_PRINT` o está incompleto, el último `M104`/`M109`/`M140`/`M190` de todo el prefijo.
+4. 200/60 solo si no hay ninguna pista, con aviso en el log.
+
+Así un precalentamiento (`M104 S150`) anterior a `START_PRINT` no sustituye a la temperatura real de impresión, y una recuperación de un trabajo a 220 °C no reanuda a 200 °C.
 
 ### 7. Variables Persistentes
 
@@ -474,12 +482,17 @@ cd ~/Klipper-PLR-Resume
 Requiere la impresora encendida, la cama vacía, la zona de purga (X250) despejada y `sudo` sin contraseña para `systemctl`. Tarda 4–6 minutos y termina con `N OK, 0 FAIL`. Al salir borra el G-code de prueba.
 
 `tests/plr_temp_test.py` comprueba sin impresora de dónde salen las
-temperaturas del recovery (último `M104`/`M109`, respaldo `START_PRINT`, último
-recurso 200/60):
+temperaturas del recovery (último `M104`/`M109`, respaldo `START_PRINT`,
+precalentamiento anterior, último recurso 200/60): 8 casos.
+
+`tests/plr_resume_test.py` cubre las utilidades: una línea que cruza el límite
+de 64 KB, `START_PRINT` con offsets en bytes, validación de la altura de
+máquina, cálculo de Z segura y alineado a inicio de línea.
 
 ```bash
 cd ~/Klipper-PLR-Resume
 python3 tests/plr_temp_test.py
+python3 tests/plr_resume_test.py
 ```
 
 ## En caso de fallo de energía
