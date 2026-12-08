@@ -92,6 +92,26 @@ check(
 )
 
 check(
+    "precalentamiento anterior a START_PRINT no gana",
+    resolver(
+        "M104 S150\nM140 S60\n"
+        "START_PRINT NOZZLE=0.4 BEDTEMPERATURE=75 NOZZLETEMPERATURE=220 LAYERCOUNT=100\n"
+        "G1 X1 Y1\n"
+    ),
+    ("220", "75"),
+)
+
+check(
+    "START_PRINT sin NOZZLETEMPERATURE usa el M104 disponible",
+    resolver(
+        "M104 S150\n"
+        "START_PRINT NOZZLE=0.4 BEDTEMPERATURE=75 LAYERCOUNT=10\n"
+        "G1 X1 Y1\n"
+    ),
+    ("150", "75"),
+)
+
+check(
     "sin ninguna pista usa 200/60",
     resolver("G1 X1 Y1\n"),
     ("200", "60"),
